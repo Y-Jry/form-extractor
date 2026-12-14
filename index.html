@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google 表單題目提取器</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--text:#1d2433;--sub:#6b7488;--pri:#4f46e5;--bd:#e3e6ef;--ok:#16a34a;--err:#dc2626}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1220;--card:#181c2f;--text:#e8eaf3;--sub:#8c94ad;--pri:#818cf8;--bd:#2a3050}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 system-ui,"Noto Sans TC",sans-serif;padding:16px}
+.wrap{max-width:760px;margin:0 auto}
+h1{font-size:22px;margin:8px 0 16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:12px}
+input,textarea{width:100%;padding:10px 12px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+textarea{min-height:90px;resize:vertical;font-size:13px}
+button{padding:9px 16px;border:0;border-radius:8px;background:var(--pri);color:#fff;font:inherit;cursor:pointer}
+button.ghost{background:transparent;color:var(--pri);border:1px solid var(--pri)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+#status{margin-top:10px;font-size:14px;color:var(--sub)}
+#status.err{color:var(--err)}#status.ok{color:var(--ok)}
+details summary{cursor:pointer;color:var(--pri)}
+.q-t{font-weight:600}
+.tag{font-size:12px;padding:1px 8px;border-radius:99px;border:1px solid var(--bd);color:var(--sub);margin-left:6px;white-space:nowrap}
+.req{color:var(--err)}
+.help{color:var(--sub);font-size:13px}
+ul{margin:6px 0 0;padding-left:22px}
+.sec{font-weight:700;color:var(--pri);margin:4px 0}
+code{background:var(--bg);padding:1px 6px;border-radius:4px;font-size:12px;word-break:break-all}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>📋 Google 表單題目提取器</h1>
+
+<div class="card">
+  <input id="url" placeholder="貼上表單網址（docs.google.com/forms/... 或 forms.gle/...）">
+  <div class="row"><button id="go">提取題目</button></div>
+  <div id="status"></div>
+</div>
+
+<div class="card">
+  <details>
+    <summary>網址模式失敗？改用「貼上資料」</summary>
+    <p class="help">① 把下方書籤程式碼加入書籤（或在表單頁的 Console 執行）→ ② 在表單頁點它，資料會自動複製 → ③ 貼到下面並提取。<br>也可直接貼整頁原始碼（Ctrl+U 全選複製）。</p>
+    <code id="bm"></code>
+    <textarea id="raw" placeholder="貼上資料…" style="margin-top:10px"></textarea>
+    <div class="row"><button class="ghost" id="goRaw">從貼上資料提取</button></div>
+  </details>
+</div>
+
+<div id="out"></div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const TYPE={0:'簡答',1:'詳答',2:'單選',3:'下拉',4:'核取方塊',5:'線性量表',7:'方格',9:'日期',10:'時間',13:'檔案上傳',18:'評分'};
+const BM="javascript:(()=>{navigator.clipboard.writeText(JSON.stringify(FB_PUBLIC_LOAD_DATA_)).then(()=>alert('已複製表單資料'),()=>prompt('手動複製',JSON.stringify(FB_PUBLIC_LOAD_DATA_)))})()";
+$('bm').textContent=BM;
+const PROXIES=[
+  u=>'https://corsproxy.io/?url='+encodeURIComponent(u),
+  u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u),
+  u=>'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u)
+];
+let result=null;
+
+function setStatus(t,c=''){const s=$('status');s.textContent=t;s.className=c}
+
+function extractData(text){
+  text=text.trim();
+  if(text.startsWith('[')){try{return JSON.parse(text)}catch(e){}}
+  const m=text.match(/FB_PUBLIC_LOAD_DATA_\s*=\s*(\[[\s\S]*?\]);\s*<\/script>/);
+  if(!m)throw new Error('找不到表單資料（可能需要登入，或不是表單頁面）');
+  return JSON.parse(m[1]);
+}
+
+function parse(data){
+  const items=data[1][1]||[];
+  const form={title:data[3]||data[1][8]||'',desc:data[1][0]||'',qs:[]};
+  for(const it of items){
+    const type=it[3],ent=it[4];
+    const q={title:it[1]||'',help:it[2]||'',type,typeName:TYPE[type]||('類型'+type),req:false,options:[],rows:[],extra:''};
+    if(type===6){q.typeName='說明文字';form.qs.push(q);continue}
+    if(type===8){q.typeName='分頁';q.section=true;form.qs.push(q);continue}
+    if([11,12].includes(type)){q.typeName=type===11?'圖片':'影片';form.qs.push(q);continue}
+    if(!ent||!ent[0]){form.qs.push(q);continue}
+    if(type===7){
+      q.req=ent.some(e=>e[2]);
+      q.rows=ent.map(e=>(e[3]||[''])[0]);
+      q.options=(ent[0][1]||[]).map(o=>o[0]);
+      q.multi=ent[0][11]&&ent[0][11][0]===1;
+    }else{
+      const e=ent[0];
+      q.req=!!e[2];
+      q.options=(e[1]||[]).map(o=>o[4]?'其他：____':o[0]);
+      if(type===5&&e[3])q.extra=`${q.options[0]||''}：${e[3][0]||''} ～ ${q.options.slice(-1)[0]||''}：${e[3][1]||''}`;
+    }
+    form.qs.push(q);
+  }
+  return form;
+}
+
+function toText(f){
+  let n=0,t=[f.title,f.desc,''].filter((x,i)=>x||i===2).join('\n');
+  for(const q of f.qs){
+    if(q.section){t+=`\n=== ${q.title||'新分頁'} ===\n`;continue}
+    if(q.type===6){t+=`\n【${q.title}】${q.help?' '+q.help:''}\n`;continue}
+    if([11,12].includes(q.type))continue;
+    n++;
+    t+=`\n${n}. ${q.title}（${q.typeName}${q.req?'，必填':''}）\n`;
+    if(q.help)t+=`   說明：${q.help}\n`;
+    if(q.extra)t+=`   ${q.extra}\n`;
+    if(q.rows.length){t+=`   列：${q.rows.join('、')}\n   欄：${q.options.join('、')}\n`}
+    else q.options.forEach((o,i)=>t+=`   ${String.fromCharCode(65+i%26)}. ${o}\n`);
+  }
+  return t.trim();
+}
+
+function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+
+function render(f){
+  result=f;
+  let n=0,h=`<div class="card"><div class="q-t" style="font-size:18px">${esc(f.title)}</div>${f.desc?`<div class="help">${esc(f.desc)}</div>`:''}<div class="help">共 ${f.qs.filter(q=>![6,8,11,12].includes(q.type)).length} 題</div>
+  <div class="row"><button id="cp">複製文字</button><button class="ghost" id="dl">下載 .txt</button><button class="ghost" id="dj">下載 .json</button></div></div>`;
+  for(const q of f.qs){
+    if(q.section){h+=`<div class="sec">▸ ${esc(q.title||'新分頁')}</div>`;continue}
+    if(q.type===6){h+=`<div class="card"><b>${esc(q.title)}</b><div class="help">${esc(q.help)}</div></div>`;continue}
+    if([11,12].includes(q.type))continue;
+    n++;
+    h+=`<div class="card"><div class="q-t">${n}. ${esc(q.title)}${q.req?'<span class="req"> *</span>':''}<span class="tag">${q.typeName}</span></div>`;
+    if(q.help)h+=`<div class="help">${esc(q.help)}</div>`;
+    if(q.extra)h+=`<div class="help">${esc(q.extra)}</div>`;
+    if(q.rows.length)h+=`<div class="help">列：${q.rows.map(esc).join('、')}</div>`;
+    if(q.options.length)h+='<ul>'+q.options.map(o=>`<li>${esc(o)}</li>`).join('')+'</ul>';
+    h+='</div>';
+  }
+  $('out').innerHTML=h;
+  $('cp').onclick=async()=>{try{await navigator.clipboard.writeText(toText(f));setStatus('已複製','ok')}catch(e){setStatus('複製失敗','err')}};
+  $('dl').onclick=()=>save(toText(f),'form.txt','text/plain');
+  $('dj').onclick=()=>save(JSON.stringify(f,null,2),'form.json','application/json');
+}
+
+function save(c,name,type){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([c],{type:type+';charset=utf-8'}));
+  a.download=name;a.click();
+}
+
+async function fetchHtml(url){
+  let last;
+  for(const p of PROXIES){
+    try{
+      const r=await fetch(p(url));
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      const t=await r.text();
+      if(t.includes('FB_PUBLIC_LOAD_DATA_'))return t;
+      last=new Error('回傳內容不含表單資料');
+    }catch(e){last=e}
+  }
+  throw last||new Error('全部代理失敗');
+}
+
+$('go').onclick=async()=>{
+  let u=$('url').value.trim();
+  if(!/^https?:\/\/(docs\.google\.com\/forms|forms\.gle|forms\.google\.com)/.test(u))return setStatus('請輸入有效的 Google 表單網址','err');
+  if(u.includes('docs.google.com/forms')&&!/\/viewform/.test(u)&&!/\/d\/e\//.test(u)){}
+  setStatus('讀取中…');$('out').innerHTML='';
+  try{
+    const html=await fetchHtml(u);
+    render(parse(extractData(html)));
+    setStatus('提取完成','ok');
+  }catch(e){setStatus('失敗：'+e.message+'。請改用下方「貼上資料」模式','err');$('out').previousElementSibling.querySelector('details').open=true}
+};
+
+$('goRaw').onclick=()=>{
+  try{render(parse(extractData($('raw').value)));setStatus('提取完成','ok')}
+  catch(e){setStatus('失敗：'+e.message,'err')}
+};
+$('url').addEventListener('keydown',e=>{if(e.key==='Enter')$('go').click()});
+</script>
+</body>
+</html>
