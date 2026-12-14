@@ -44,6 +44,8 @@ code{background:var(--bg);padding:1px 6px;border-radius:4px;font-size:12px;word-
     <summary>網址模式失敗？改用「貼上資料」</summary>
     <p class="help">① 把下方書籤程式碼加入書籤（或在表單頁的 Console 執行）→ ② 在表單頁點它，資料會自動複製 → ③ 貼到下面並提取。<br>也可直接貼整頁原始碼（Ctrl+U 全選複製）。</p>
     <code id="bm"></code>
+    <p class="help" style="margin-top:12px">自訂代理網址（選填，例：https://xxx.workers.dev/?url=）</p>
+    <input id="px" placeholder="https://你的worker.workers.dev/?url=">
     <textarea id="raw" placeholder="貼上資料…" style="margin-top:10px"></textarea>
     <div class="row"><button class="ghost" id="goRaw">從貼上資料提取</button></div>
   </details>
@@ -58,6 +60,7 @@ const TYPE={0:'簡答',1:'詳答',2:'單選',3:'下拉',4:'核取方塊',5:'線�
 const BM="javascript:(()=>{navigator.clipboard.writeText(JSON.stringify(FB_PUBLIC_LOAD_DATA_)).then(()=>alert('已複製表單資料'),()=>prompt('手動複製',JSON.stringify(FB_PUBLIC_LOAD_DATA_)))})()";
 $('bm').textContent=BM;
 const PROXIES=[
+  u=>(localStorage.getItem('px')||'')+encodeURIComponent(u),
   u=>'https://corsproxy.io/?url='+encodeURIComponent(u),
   u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u),
   u=>'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u)
@@ -147,17 +150,18 @@ function save(c,name,type){
 }
 
 async function fetchHtml(url){
-  let last;
-  for(const p of PROXIES){
+  let last;const errs=[];
+  for(const [i,p] of PROXIES.entries()){
+    if(i===0&&!localStorage.getItem('px'))continue;
     try{
       const r=await fetch(p(url));
       if(!r.ok)throw new Error('HTTP '+r.status);
       const t=await r.text();
       if(t.includes('FB_PUBLIC_LOAD_DATA_'))return t;
-      last=new Error('回傳內容不含表單資料');
-    }catch(e){last=e}
+      last=new Error('回傳內容不含表單資料');errs.push(i+':'+last.message);
+    }catch(e){last=e;errs.push(i+':'+e.message)}
   }
-  throw last||new Error('全部代理失敗');
+  throw new Error('全部代理失敗（'+errs.join('；')+'）');
 }
 
 $('go').onclick=async()=>{
@@ -176,6 +180,8 @@ $('goRaw').onclick=()=>{
   try{render(parse(extractData($('raw').value)));setStatus('提取完成','ok')}
   catch(e){setStatus('失敗：'+e.message,'err')}
 };
+$('px').value=localStorage.getItem('px')||'';
+$('px').onchange=()=>localStorage.setItem('px',$('px').value.trim());
 $('url').addEventListener('keydown',e=>{if(e.key==='Enter')$('go').click()});
 </script>
 </body>
